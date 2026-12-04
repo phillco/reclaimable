@@ -125,3 +125,38 @@ func TestCopyMirrorPressureAndFinalUseCheck(t *testing.T) {
 	must(t, err)
 	check(t, safetyEval(e, old).Safe, "released kernel lock still protects the mirror")
 }
+
+func TestNestedCopyMirrorKeepsAncestor(t *testing.T) {
+	e := mirrorEnv(t)
+	wrapper := e.make(t, "mirrors", 4*day, nil, nil)
+	copy := e.make(t, "mirrors/copy", 4*day, nil, map[string]any{
+		"owner": "producer", "kind": "mirror", "copy_of": "client:/work",
+	})
+	e.Cfg.DenyExact = append(e.Cfg.DenyExact, filepath.Join(copy, "blob.bin"))
+	v := safetyEval(e, wrapper)
+	check(t, !v.Safe && strings.Contains(v.Reason, "nested marker") && strings.Contains(v.Reason, "deny-listed"), "%+v", v)
+}
+
+func TestCopyMirrorUseChecksSurviveAliasAndMove(t *testing.T) {
+	e := mirrorEnv(t)
+	folder := e.make(t, "mirrors/copy", 12*3600, nil, map[string]any{
+		"owner": "producer", "kind": "mirror", "copy_of": "client:/work", "move_to": "/parked",
+	})
+	// Model a case-insensitive root without making this test depend on the host filesystem.
+	canonical := e.Cfg.CopyMirrors.Root
+	alias := filepath.Join(filepath.Dir(canonical), "MiRrOrS")
+	e.Cfg.CopyMirrors.Root = alias
+	e.A.Identity = func(path string) (FileIdentity, bool) {
+		if path == alias {
+			path = canonical
+		}
+		return identity(path)
+	}
+	v := safetyEval(e, folder)
+	check(t, v.Safe && v.Action == "move" && e.A.pressureWait(v.Marker, e.Cfg) > 0, "%+v", v)
+	unlock, err := lockFile(filepath.Join(folder, ".reclaimable-use"))
+	must(t, err)
+	defer unlock()
+	v = safetyEval(e, folder)
+	check(t, !v.Safe && strings.Contains(v.Reason, "mirror in use"), "%+v", v)
+}

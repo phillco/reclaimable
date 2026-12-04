@@ -669,11 +669,25 @@ func sortedKeys[V any](m map[string]V) []string {
 func (a *App) copyMirror(m *Marker, cfg *Config) *CopyMirrors {
 	policy := cfg.CopyMirrors
 	if policy == nil || m == nil || m.Kind != "mirror" || m.CopyOf == "" || m.Owner != policy.Owner ||
-		m.MoveTo != "" || cfg.MoveRoot != "" ||
-		strings.HasPrefix(filepath.Base(m.Folder), ".") || a.expand(filepath.Dir(m.Folder)) != policy.Root {
+		strings.HasPrefix(filepath.Base(m.Folder), ".") {
 		return nil
 	}
+	parent := a.expand(filepath.Dir(m.Folder))
+	if parent != policy.Root {
+		parentID, parentOK := a.Identity(parent)
+		rootID, rootOK := a.Identity(policy.Root)
+		if !parentOK || !rootOK || parentID != rootID {
+			return nil
+		}
+	}
 	return policy
+}
+
+func (a *App) copyDeletionPolicy(m *Marker, cfg *Config) *CopyMirrors {
+	if m.MoveTo != "" || cfg.MoveRoot != "" {
+		return nil
+	}
+	return a.copyMirror(m, cfg)
 }
 
 func (a *App) pressureWait(m *Marker, cfg *Config) float64 {
@@ -973,7 +987,15 @@ func (a *App) treeProblem(folder string, m *Marker, cfg *Config, w Walk) (string
 		if held := a.holderHold(nested, cfg); held != "" {
 			return label + ": held: " + held, ""
 		}
-		if problem, _ := a.treeProblem(nested.Folder, nested, cfg, Walk{}); problem != "" {
+		nestedWalk := Walk{}
+		if policy := a.copyMirror(nested, cfg); policy != nil {
+			if busy := mirrorUseProblem(nested.Folder); busy != "" {
+				return label + ": " + busy, ""
+			}
+			// The ancestor's walk need not have applied this mirror's exact denies.
+			nestedWalk = a.walk(nested.Folder, cfg, true, 300, policy)
+		}
+		if problem, _ := a.treeProblem(nested.Folder, nested, cfg, nestedWalk); problem != "" {
 			return label + ": " + problem, ""
 		}
 		nestedMarkers[key] = nested
@@ -995,7 +1017,7 @@ func (a *App) treeProblem(folder string, m *Marker, cfg *Config, w Walk) (string
 			return hidden, repo
 		}
 	}
-	copyWrapper := repo == "" && a.copyMirror(m, cfg) != nil
+	copyWrapper := repo == "" && a.copyDeletionPolicy(m, cfg) != nil
 	probes := 0
 	for _, nested := range w.Repos {
 		nestedIgnoredOK := ignoredOK
@@ -1104,14 +1126,13 @@ func (a *App) evaluateChecked(folder string, cfg *Config, reg map[string]any, de
 		}
 		return v
 	}
-	copyPolicy := a.copyMirror(m, cfg)
-	if copyPolicy != nil {
+	if a.copyMirror(m, cfg) != nil {
 		if busy := mirrorUseProblem(folder); busy != "" {
 			v.Reason = busy
 			return v
 		}
 	}
-	w := a.walk(folder, cfg, true, 300, copyPolicy)
+	w := a.walk(folder, cfg, true, 300, a.copyDeletionPolicy(m, cfg))
 	if w.Size != nil {
 		v.Size = w.Size
 		entry["size"] = *w.Size
