@@ -683,13 +683,6 @@ func (a *App) copyMirror(m *Marker, cfg *Config) *CopyMirrors {
 	return policy
 }
 
-func (a *App) copyDeletionPolicy(m *Marker, cfg *Config) *CopyMirrors {
-	if m.MoveTo != "" || cfg.MoveRoot != "" {
-		return nil
-	}
-	return a.copyMirror(m, cfg)
-}
-
 func (a *App) pressureWait(m *Marker, cfg *Config) float64 {
 	if a.copyMirror(m, cfg) == nil {
 		return 0
@@ -1017,7 +1010,7 @@ func (a *App) treeProblem(folder string, m *Marker, cfg *Config, w Walk) (string
 			return hidden, repo
 		}
 	}
-	copyWrapper := repo == "" && a.copyDeletionPolicy(m, cfg) != nil
+	copyWrapper := repo == "" && m.MoveTo == "" && cfg.MoveRoot == "" && a.copyMirror(m, cfg) != nil
 	probes := 0
 	for _, nested := range w.Repos {
 		nestedIgnoredOK := ignoredOK
@@ -1126,13 +1119,17 @@ func (a *App) evaluateChecked(folder string, cfg *Config, reg map[string]any, de
 		}
 		return v
 	}
-	if a.copyMirror(m, cfg) != nil {
+	copyPolicy := a.copyMirror(m, cfg)
+	if copyPolicy != nil {
 		if busy := mirrorUseProblem(folder); busy != "" {
 			v.Reason = busy
 			return v
 		}
+		if m.MoveTo != "" || cfg.MoveRoot != "" {
+			copyPolicy = &CopyMirrors{} // enforce exact denies without deletion exemptions
+		}
 	}
-	w := a.walk(folder, cfg, true, 300, a.copyDeletionPolicy(m, cfg))
+	w := a.walk(folder, cfg, true, 300, copyPolicy)
 	if w.Size != nil {
 		v.Size = w.Size
 		entry["size"] = *w.Size

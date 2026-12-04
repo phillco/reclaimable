@@ -154,6 +154,9 @@ func TestCopyMirrorUseChecksSurviveAliasAndMove(t *testing.T) {
 	}
 	v := safetyEval(e, folder)
 	check(t, v.Safe && v.Action == "move" && e.A.pressureWait(v.Marker, e.Cfg) > 0, "%+v", v)
+	e.Cfg.DenyExact = append(e.Cfg.DenyExact, filepath.Join(folder, "blob.bin"))
+	v = safetyEval(e, folder)
+	check(t, !v.Safe && strings.Contains(v.Reason, "deny-listed"), "%+v", v)
 	unlock, err := lockFile(filepath.Join(folder, ".reclaimable-use"))
 	must(t, err)
 	defer unlock()
