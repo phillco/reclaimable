@@ -571,7 +571,7 @@ func TestChildStatFailureBlocksWalkAndRemoval(t *testing.T) {
 				}
 				return real(parent, name, follow)
 			}
-			w := e.A.walk(f, e.Cfg, true, 300)
+			w := e.A.walk(f, e.Cfg, true, 300, nil)
 			check(t, w.Size == nil && strings.Contains(w.Problem, "unreadable") && strings.Contains(w.Problem, failed), "stat failure produced completed walk: %+v", w)
 			v := safetyEval(e, f)
 			check(t, !v.Safe && strings.Contains(v.Reason, "unreadable"), "stat failure accepted: %+v", v)
@@ -1054,7 +1054,7 @@ func TestPinnedWalkDoesNotConsumeCallerDirectory(t *testing.T) {
 	must(t, err)
 	defer root.Close()
 	for i := 0; i < 2; i++ {
-		w := e.A.walkAt(root, f, e.Cfg, true, 300)
+		w := e.A.walkAt(root, f, e.Cfg, true, 300, nil)
 		check(t, w.Problem == "" && w.Size != nil && w.Files >= 3, "pinned walk %d failed: %+v", i, w)
 	}
 	entries, err := root.ReadDir(-1)

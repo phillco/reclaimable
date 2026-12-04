@@ -168,7 +168,7 @@ func TestDataPrefixVariantsInDenyPatternsAndWalk(t *testing.T) {
 			e := newTestEnv(t)
 			f := e.make(t, "bucket", 0, map[string][]byte{"models/weights": []byte("keep")}, nil)
 			e.Cfg.DenyPaths = append(e.Cfg.DenyPaths, prefix+filepath.Join(e.Root, "data/*/models"))
-			w := e.A.walk(f, e.Cfg, true, 300)
+			w := e.A.walk(f, e.Cfg, true, 300, nil)
 			check(t, w.Problem != "", "walk permitted aliased deny")
 			check(t, e.A.denyReason(prefix+filepath.Join(f, "models"), e.Cfg) != "", "aliased path allowed")
 			check(t, e.A.denyReason(prefix+"/Users", e.Cfg) != "", "broad alias allowed")

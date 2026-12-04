@@ -327,7 +327,26 @@ func (a *App) loadConfig(path string) (*Config, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &Config{Maintenance: maintenance, MaintenanceArmed: maintenanceArmed, MaintenanceOnly: maintenanceOnly, Roots: roots, Floor: floor, Target: target, MoveRoot: textValue(raw["move_root"]), DenyPaths: append(append([]string{}, denyPaths...), dps...), DenyNames: append(append([]string{}, denyNames...), dns...), DenyExact: append(append([]string{}, broad...), dex...), DenySequences: sequences, VolumeFloors: volumes, Holders: holders, JobDone: jobDone, ExportList: export, ExportFormat: format, RemoteCommand: remote, SessionGrace: grace}, nil
+	var copies *CopyMirrors
+	if v, ok := raw["copy_mirrors"]; ok {
+		policy := dict(v)
+		owner, _ := policy["owner"].(string)
+		root, _ := policy["root"].(string)
+		if strings.TrimSpace(owner) == "" || strings.TrimSpace(root) == "" {
+			return nil, errors.New("[copy_mirrors] needs a nonblank owner and root")
+		}
+		exempt, err := stringsKey(policy, "exempt_deny_names")
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range exempt {
+			if !contains(dns, name) || contains(denyNames, name) {
+				return nil, fmt.Errorf("copy_mirrors may exempt only configured deny_names: %q", name)
+			}
+		}
+		copies = &CopyMirrors{owner, a.expand(root), exempt}
+	}
+	return &Config{CopyMirrors: copies, Maintenance: maintenance, MaintenanceArmed: maintenanceArmed, MaintenanceOnly: maintenanceOnly, Roots: roots, Floor: floor, Target: target, MoveRoot: textValue(raw["move_root"]), DenyPaths: append(append([]string{}, denyPaths...), dps...), DenyNames: append(append([]string{}, denyNames...), dns...), DenyExact: append(append([]string{}, broad...), dex...), DenySequences: sequences, VolumeFloors: volumes, Holders: holders, JobDone: jobDone, ExportList: export, ExportFormat: format, RemoteCommand: remote, SessionGrace: grace}, nil
 }
 func contains(items []string, s string) bool {
 	for _, x := range items {
@@ -382,6 +401,13 @@ func (a *App) parseMarker(content []byte, folder string, st os.FileInfo) (*Marke
 			return nil, fmt.Errorf("unknown kind %s", pyRepr(fmt.Sprint(data["kind"])))
 		}
 	}
+	copyOf := ""
+	if value, exists := data["copy_of"]; exists {
+		copyOf, _ = value.(string)
+		if err := validateCopyOf(kind, copyOf); err != nil {
+			return nil, err
+		}
+	}
 	ttl := ""
 	if data["ttl"] != nil {
 		ttl = fmt.Sprint(data["ttl"])
@@ -405,12 +431,19 @@ func (a *App) parseMarker(content []byte, folder string, st os.FileInfo) (*Marke
 	}
 	extra := map[string]any{}
 	for k, v := range data {
-		if !contains([]string{"owner", "ttl", "regenerate", "kind", "job", "session", "move_to", "holds"}, k) {
+		if !contains([]string{"owner", "ttl", "regenerate", "kind", "job", "session", "move_to", "holds", "copy_of"}, k) {
 			extra[k] = v
 		}
 	}
-	return &Marker{Folder: folder, Owner: owner, TTL: ttl, Regenerate: regenerate, Kind: kind, Job: textValue(data["job"]), JobPresent: data["job"] != nil, Session: textValue(data["session"]), MoveTo: textValue(data["move_to"]), Holds: holds, Mtime: float64(st.ModTime().UnixNano()) / 1e9, Extra: extra}, nil
+	return &Marker{Folder: folder, Owner: owner, TTL: ttl, Regenerate: regenerate, Kind: kind, CopyOf: copyOf, Job: textValue(data["job"]), JobPresent: data["job"] != nil, Session: textValue(data["session"]), MoveTo: textValue(data["move_to"]), Holds: holds, Mtime: float64(st.ModTime().UnixNano()) / 1e9, Extra: extra}, nil
 }
+func validateCopyOf(kind, copyOf string) error {
+	if kind != "mirror" || strings.TrimSpace(copyOf) == "" {
+		return errors.New("copy_of must be a nonblank string on a mirror marker")
+	}
+	return nil
+}
+
 func (m *Marker) toJSON() map[string]any {
 	data := map[string]any{}
 	for k, v := range m.Extra {
@@ -423,7 +456,7 @@ func (m *Marker) toJSON() map[string]any {
 		holds = []map[string]any{}
 	}
 	data["holds"] = holds
-	for k, v := range map[string]string{"ttl": m.TTL, "kind": m.Kind, "job": m.Job, "session": m.Session, "move_to": m.MoveTo} {
+	for k, v := range map[string]string{"ttl": m.TTL, "kind": m.Kind, "job": m.Job, "session": m.Session, "move_to": m.MoveTo, "copy_of": m.CopyOf} {
 		if v != "" {
 			data[k] = v
 		} else {

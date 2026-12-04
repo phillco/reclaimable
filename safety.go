@@ -663,7 +663,55 @@ func sortedKeys[V any](m map[string]V) []string {
 	sort.Strings(out)
 	return out
 }
-func (a *App) walk(folder string, cfg *Config, checkNames bool, limit float64) (w Walk) {
+
+// copyMirror recognizes an explicitly configured wrapper, never the shared
+// stores or other dot-directories beside it.
+func (a *App) copyMirror(m *Marker, cfg *Config) *CopyMirrors {
+	policy := cfg.CopyMirrors
+	if policy == nil || m == nil || m.Kind != "mirror" || m.CopyOf == "" || m.Owner != policy.Owner ||
+		m.MoveTo != "" || cfg.MoveRoot != "" ||
+		strings.HasPrefix(filepath.Base(m.Folder), ".") || a.expand(filepath.Dir(m.Folder)) != policy.Root {
+		return nil
+	}
+	return policy
+}
+
+func (a *App) pressureWait(m *Marker, cfg *Config) float64 {
+	if a.copyMirror(m, cfg) == nil {
+		return 0
+	}
+	return day - (a.Now() - m.Mtime)
+}
+
+// Producers open and lock this file while holding hold.lock. Removal holds
+// hold.lock through its final probe and deletion, closing the startup race.
+func mirrorUseProblem(folder string) string {
+	root, err := openPathDir(folder)
+	if err != nil {
+		return "mirror use check failed: " + err.Error()
+	}
+	defer root.Close()
+	file, err := openAt(root, ".reclaimable-use", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOENT) {
+		return ""
+	}
+	if err != nil {
+		return "mirror use check failed: " + err.Error()
+	}
+	defer file.Close()
+	if st, err := file.Stat(); err != nil || !st.Mode().IsRegular() {
+		return "invalid mirror use lock"
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return "held: mirror in use"
+		}
+		return "mirror use check failed: " + err.Error()
+	}
+	return ""
+}
+
+func (a *App) walk(folder string, cfg *Config, checkNames bool, limit float64, copyPolicy *CopyMirrors) (w Walk) {
 	folder = a.expand(folder)
 	root, err := openPathDir(folder)
 	if err != nil {
@@ -671,12 +719,12 @@ func (a *App) walk(folder string, cfg *Config, checkNames bool, limit float64) (
 		return w
 	}
 	defer root.Close()
-	return a.walkAt(root, folder, cfg, checkNames, limit)
+	return a.walkAt(root, folder, cfg, checkNames, limit, copyPolicy)
 }
 
 // walkAt opens a fresh directory description so reading never consumes the
 // caller's pinned root descriptor or changes its directory enumeration offset.
-func (a *App) walkAt(root *os.File, folder string, cfg *Config, checkNames bool, limit float64) (w Walk) {
+func (a *App) walkAt(root *os.File, folder string, cfg *Config, checkNames bool, limit float64, copyPolicy *CopyMirrors) (w Walk) {
 	folder = a.expand(folder)
 	repos := map[string]bool{}
 	defer func() { w.Repos = sortedKeys(repos) }()
@@ -703,12 +751,28 @@ func (a *App) walkAt(root *os.File, folder string, cfg *Config, checkNames bool,
 	for i, p := range cfg.DenyPaths {
 		patterns[i] = a.expand(p)
 	}
+	exact := map[string]bool{}
+	copyNames := *cfg
+	if copyPolicy != nil {
+		for _, path := range cfg.DenyExact {
+			exact[a.pathKey(path)] = true
+			if id, ok := a.Identity(a.expand(path)); ok {
+				protected[id] = true
+			}
+		}
+		copyNames.DenyNames = nil
+		for _, name := range cfg.DenyNames {
+			if !contains(copyPolicy.ExemptDenyNames, name) {
+				copyNames.DenyNames = append(copyNames.DenyNames, name)
+			}
+		}
+	}
 	size := int64(0)
 	type childDir struct {
 		name, path string
 	}
-	var descend func(*os.File, string) bool
-	descend = func(dir *os.File, logical string) bool {
+	var descend func(*os.File, string, *Config) bool
+	descend = func(dir *os.File, logical string, names *Config) bool {
 		if time.Now().After(deadline) {
 			w.Problem = "size walk timed out"
 			return false
@@ -719,6 +783,16 @@ func (a *App) walkAt(root *os.File, folder string, cfg *Config, checkNames bool,
 			return false
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+		if names != cfg {
+			for _, entry := range entries {
+				name := fold(entry.Name())
+				if logical != folder && name == fold(markerName) ||
+					logical == folder && (name == ".git" || name == ".jj") {
+					names = cfg
+					break
+				}
+			}
+		}
 		children := []childDir{}
 		for _, e := range entries {
 			p := filepath.Join(logical, e.Name())
@@ -760,11 +834,12 @@ func (a *App) walkAt(root *os.File, folder string, cfg *Config, checkNames bool,
 					break
 				}
 			}
-			if hitPath || protected[FileIdentity{device(st), inode(st)}] {
+			if hitPath || protected[FileIdentity{device(st), inode(st)}] || len(exact) > 0 && exact[a.pathKey(p)] {
 				w.Problem = "contains deny-listed " + rel
 				return false
 			}
-			if checkNames && denyNameHit(strings.Split(rel, string(filepath.Separator)), cfg) != "" {
+			if checkNames && (denyNameHit(strings.Split(rel, string(filepath.Separator)), names) != "" ||
+				names != cfg && !st.IsDir() && denyNameHit([]string{e.Name()}, cfg) != "") {
 				w.Problem = "contains deny-listed " + rel
 				return false
 			}
@@ -786,7 +861,7 @@ func (a *App) walkAt(root *os.File, folder string, cfg *Config, checkNames bool,
 				w.Problem = fmt.Sprintf("unreadable %s: %s", child.path, err)
 				return false
 			}
-			ok := descend(next, child.path)
+			ok := descend(next, child.path, names)
 			closeErr := next.Close()
 			if !ok {
 				return false
@@ -799,7 +874,11 @@ func (a *App) walkAt(root *os.File, folder string, cfg *Config, checkNames bool,
 		}
 		return true
 	}
-	if !descend(scanRoot, folder) {
+	names := cfg
+	if copyPolicy != nil {
+		names = &copyNames
+	}
+	if !descend(scanRoot, folder, names) {
 		return w
 	}
 	w.Size = &size
@@ -916,21 +995,29 @@ func (a *App) treeProblem(folder string, m *Marker, cfg *Config, w Walk) (string
 			return hidden, repo
 		}
 	}
-	for i, nested := range w.Repos {
-		if i >= 20 {
-			break
+	copyWrapper := repo == "" && a.copyMirror(m, cfg) != nil
+	probes := 0
+	for _, nested := range w.Repos {
+		nestedIgnoredOK := ignoredOK
+		marked := false
+		for _, ancestor := range ancestors(nested) {
+			if ownMarker := nestedMarkers[a.pathKey(ancestor)]; ownMarker != nil {
+				nestedIgnoredOK, _ = ownMarker.Extra["ignored_ok"].(bool)
+				marked = true
+				break
+			}
+		}
+		if copyWrapper && !marked {
+			continue
+		}
+		probes++
+		if probes > 20 {
+			return "more than 20 nested repos (too many to verify)", repo
 		}
 		kind, problem := a.RepoState(nested)
 		rel, _ := filepath.Rel(folder, nested)
 		if problem != "" {
 			return "nested repo " + rel + " " + problem, repo
-		}
-		nestedIgnoredOK := ignoredOK
-		for _, ancestor := range ancestors(nested) {
-			if ownMarker := nestedMarkers[a.pathKey(ancestor)]; ownMarker != nil {
-				nestedIgnoredOK, _ = ownMarker.Extra["ignored_ok"].(bool)
-				break
-			}
 		}
 		if (kind == "git-linked" || kind == "jj-secondary") && !nestedIgnoredOK {
 			if hidden := a.ignoredFiles(nested, kind); hidden != "" {
@@ -940,9 +1027,6 @@ func (a *App) treeProblem(folder string, m *Marker, cfg *Config, w Walk) (string
 		if kind == "git-primary" || kind == "jj-primary" {
 			return "nested " + kind + " repository " + rel + " (only linked worktrees / secondary workspaces are removable)", repo
 		}
-	}
-	if len(w.Repos) > 20 {
-		return fmt.Sprintf("%d nested repos (too many to verify)", len(w.Repos)), repo
 	}
 	return "", repo
 }
@@ -1020,7 +1104,14 @@ func (a *App) evaluateChecked(folder string, cfg *Config, reg map[string]any, de
 		}
 		return v
 	}
-	w := a.walk(folder, cfg, true, 300)
+	copyPolicy := a.copyMirror(m, cfg)
+	if copyPolicy != nil {
+		if busy := mirrorUseProblem(folder); busy != "" {
+			v.Reason = busy
+			return v
+		}
+	}
+	w := a.walk(folder, cfg, true, 300, copyPolicy)
 	if w.Size != nil {
 		v.Size = w.Size
 		entry["size"] = *w.Size
@@ -1043,6 +1134,8 @@ func (a *App) evaluateChecked(folder string, cfg *Config, reg map[string]any, de
 	v.Safe = true
 	if v.Expired {
 		v.Reason = "expired (" + humanAge(a.Now()-start) + " > " + a.markerTTL(m) + ")"
+	} else if wait := a.pressureWait(m, cfg); wait > 0 {
+		v.Reason = "safe, recent mirror (pressure eviction in " + humanAge(wait) + ")"
 	} else {
 		v.Reason = "safe, expires in " + humanAge(start+v.TTLS-a.Now())
 	}

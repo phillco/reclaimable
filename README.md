@@ -77,7 +77,7 @@ that saw the session gone.
 ## Commands
 
 ```sh
-reclaimable mark PATH -o OWNER -r "how it comes back" [-t 24h] [-k KIND] [-j JOB] [-s SESSION] [-m DEST]
+reclaimable mark PATH -o OWNER -r "how it comes back" [-t 24h] [-k KIND] [-j JOB] [-s SESSION] [-m DEST] [--copy-of SOURCE]
 reclaimable touch PATH...
 reclaimable hold PATH JOB [-p SUBPATH]      # never removed while any hold exists
 reclaimable release PATH JOB [-p SUBPATH]
@@ -115,7 +115,7 @@ completed keeps the folder (fail closed):
 1. **Deny-list.** Never removed, even if marked; `mark` refuses them. Built in:
    the root, home, volume roots, `~/Documents` and other broad folders (exact match),
    anything inside a `.git`/`.jj` directory, `~/.ssh`, `~/.gnupg`, `*.photoslibrary`.
-   The config can only **add** to the deny-lists.
+   The config adds protections. The copy mirror policy below can exempt selected configured descendant names.
    Matching is conservative: names and paths are compared case-folded and
    Unicode-normalised (case variants and NFC/NFD spellings are the same), the macOS
    `/System/Volumes/Data` firmlink prefix is removed component by component from
@@ -127,7 +127,10 @@ completed keeps the folder (fail closed):
    folder. Glob expansion compares every component case-folded and normalised;
    unreadable glob directories keep the folder. This
    over-protects on case-sensitive volumes on purpose.
-2. **Holds**: any entry in `holds` keeps the folder.
+2. **Holds**: any entry in `holds` keeps the folder. A configured copy mirror is
+   also kept while its producer holds `.reclaimable-use` open with a shared flock.
+   Producers acquire that flock under the janitor's `hold.lock` so use cannot start
+   during deletion. The kernel releases the flock when the producer exits.
 3. **Live readers**: `lsof +D` (90 s cap) must show nothing open under it.
 4. **Holders** (config): external commands and lease directories that can veto a
    folder, see below. Unreadable lease state (an unlistable lease, claim or glob-parent directory,
@@ -141,7 +144,7 @@ completed keeps the folder (fail closed):
    If `job_done` reports closed without a time, the first time the janitor saw it
    closed (stored in the registry) is used for the grace and the TTL.
 6. **Worktrees**: anything with `.git`/`.jj` at its top, and any repo nested inside
-   a marked folder (also in `mirror` folders), is refused when dirty or with
+   a marked folder is refused when dirty or with
    unpushed commits. Primary repositories are never removed, only linked git
    worktrees (then `git worktree prune`) and secondary jj workspaces
    (`jj workspace forget` first).
@@ -155,7 +158,7 @@ completed keeps the folder (fail closed):
 8. **Symlinks**: a marked folder, or any ancestor of it, that is a symlink is
    refused (at `mark`, at evaluation and at removal); a symlink is never traversed.
    Deny-list paths, including globs, also apply to everything inside a marked folder.
-   Nested primary git/jj repositories inside a marked folder keep it too.
+   Nested primary git/jj repositories keep the folder unless the copy mirror policy applies.
 9. **Filesystem boundary**: folders containing another mounted filesystem are
    kept, and deletion never crosses a device boundary.
 10. **Descriptor-relative operations**: tree walks, marker reads, copying and
@@ -167,6 +170,14 @@ completed keeps the folder (fail closed):
     names are recognised case-folded; malformed, unreadable, symlink or non-file
     markers keep the ancestor. Nested job/session markers and requested moves
     require independent removal. Space pressure never overrides a nested TTL.
+
+12. **Copy mirrors**: `[copy_mirrors]` matches a configured `owner` and direct
+    non-hidden children of its `root`. A `mirror` marker's nonblank
+    `copy_of` attests its source. For deletion of these wrappers, `exempt_deny_names`
+    skips selected configured directory-name rules and unmarked nested checkouts
+    skip repository probes. Independently marked subtrees keep their checks.
+    Descendants also honor `deny_exact`. Space pressure requires 24 hours since
+    last use.
 
 The size walk doubles as the descendant deny check (names, sequences), which
 applies to every kind, `mirror` included; a walk that times out or hits an unreadable folder keeps the folder.

@@ -312,6 +312,9 @@ func (a *App) removeFolder(v *Verdict, armed bool, cfg *Config, reg map[string]a
 		if !fresh.Safe {
 			return fresh, fresh.Reason
 		}
+		if pressure && a.pressureWait(fresh.Marker, cfg) > 0 {
+			return fresh, "mirror used in the last 24h"
+		}
 		if !pressure && !fresh.Expired {
 			return fresh, "no longer expired (clock restarted " + humanAge(a.Now()-fresh.ClockStart) + " ago, ttl " + humanAge(fresh.TTLS) + ")"
 		}

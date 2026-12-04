@@ -71,11 +71,14 @@ func commandOptions(cmd string) map[string]optionSpec {
 	out := map[string]optionSpec{"-h": {"help", false}, "--help": {"help", false}}
 	add := func(short, long string, value bool) {
 		s := optionSpec{long, value}
-		out["-"+short] = s
+		if short != "" {
+			out["-"+short] = s
+		}
 		out["--"+long] = s
 	}
 	switch cmd {
 	case "mark":
+		add("", "copy-of", true)
 		for _, v := range [][2]string{{"o", "owner"}, {"t", "ttl"}, {"r", "regen"}, {"k", "kind"}, {"j", "job"}, {"s", "session"}, {"m", "move-to"}} {
 			add(v[0], v[1], true)
 		}
@@ -201,6 +204,7 @@ func parseArgs(argv []string) (Args, bool, error) {
 	a.TTL = ptr("ttl")
 	a.Regen = ptr("regen")
 	a.Kind = ptr("kind")
+	a.CopyOf = ptr("copy-of")
 	a.Job = ptr("job")
 	a.Session = ptr("session")
 	a.MoveTo = ptr("move-to")
@@ -289,7 +293,7 @@ func (a *App) help(cmd string) {
 		fmt.Fprintln(a.Out, "usage: reclaimable [-h] [-V] COMMAND ...\n\nJanitor for regenerable folders marked with `.reclaimable`.\n\ncommands:\n  mark     create/update a folder's .reclaimable marker\n  touch    mark folders used now\n  hold     declare a job is reading the folder\n  release  drop a job's hold\n  ls       list markers with age, size, TTL and eligibility\n  sweep    the janitor (dry-run unless this host is armed)\n  maintenance  run configured native cache hooks\n  status   armed state, free space, last sweep, log tail\n  arm      arm this host (scheduled sweeps act after 24h)\n\noptions:\n  -h, --help  show this help message and exit\n  -V, --version  show version and exit\n\nConfig: ~/.config/reclaimable/config.toml (see README)")
 		return
 	}
-	usage := map[string]string{"mark": "PATH -o OWNER [-t TTL] [-r REGEN] [-k KIND] [-j JOB] [-s SESSION] [-m MOVE_TO]", "touch": "PATH...", "hold": "PATH JOB [-p SUBPATH]", "release": "PATH JOB [-p SUBPATH]", "ls": "[ROOTS...] [-j] [-q] [-S]", "sweep": "[-n | -A] [-f FLOOR] [-t TARGET] [-S] [-v]", "maintenance": "[-n] [-o NAME] [-f]", "status": "[-l LINES]", "arm": "[-x]"}
+	usage := map[string]string{"mark": "PATH -o OWNER [-t TTL] [-r REGEN] [-k KIND] [-j JOB] [-s SESSION] [-m MOVE_TO] [--copy-of SOURCE]", "touch": "PATH...", "hold": "PATH JOB [-p SUBPATH]", "release": "PATH JOB [-p SUBPATH]", "ls": "[ROOTS...] [-j] [-q] [-S]", "sweep": "[-n | -A] [-f FLOOR] [-t TARGET] [-S] [-v]", "maintenance": "[-n] [-o NAME] [-f]", "status": "[-l LINES]", "arm": "[-x]"}
 	fmt.Fprintf(a.Out, "usage: reclaimable %s [-h] %s\n\noptions:\n  -h, --help  show this help message and exit\n", cmd, usage[cmd])
 	specs := commandOptions(cmd)
 	keys := []string{}
@@ -432,7 +436,7 @@ func (a *App) planChecked(verdicts []*Verdict, cfg *Config, estimateOption ...bo
 			if estimate && free >= target {
 				break
 			}
-			if v.Safe && !picked[v] && v.Size != nil && *v.Size != 0 {
+			if v.Safe && !picked[v] && v.Size != nil && *v.Size != 0 && a.pressureWait(v.Marker, cfg) <= 0 {
 				why := fmt.Sprintf("low space (%s free < floor %s), LRU", humanBytes(&free), humanBytes(&floor))
 				chosen = append(chosen, Planned{v, why})
 				picked[v] = true
@@ -627,11 +631,28 @@ func (a *App) cmdMark(args Args, cfg *Config) int {
 	if e := os.MkdirAll(folder, 0755); e != nil {
 		return a.fail(e, 1)
 	}
+	m, code := a.markLocked(folder, args)
+	if code != 0 {
+		return code
+	}
+	if e := a.register(folder); e != nil {
+		return a.fail(e, 1)
+	}
+	fmt.Fprintf(a.Out, "marked %s owner=%s kind=%s ttl=%s\n", folder, m.Owner, m.effectiveKind(), a.markerTTL(m))
+	return 0
+}
+
+func (a *App) markLocked(folder string, args Args) (*Marker, int) {
+	unlock, e := a.HoldLock()
+	if e != nil {
+		return nil, a.fail(e, 1)
+	}
+	defer unlock()
 	m, e := a.readMarker(folder)
 	if e != nil {
 		var pe *os.PathError
 		if errors.As(e, &pe) && !os.IsNotExist(e) {
-			return a.fail(e, 1)
+			return nil, a.fail(e, 1)
 		}
 		if !os.IsNotExist(e) {
 			fmt.Fprintf(a.Err, "reclaimable: replacing invalid marker (%s)\n", e)
@@ -648,17 +669,20 @@ func (a *App) cmdMark(args Args, cfg *Config) int {
 		m.Regenerate = *args.Regen
 	}
 	if m.Regenerate == "" {
-		fmt.Fprintln(a.Err, "reclaimable: --regen is required for a new marker")
-		return 2
+		return nil, a.fail(errors.New("--regen is required for a new marker"), 2)
+	}
+	if args.CopyOf != nil {
+		m.CopyOf = *args.CopyOf
+	}
+	if args.CopyOf != nil || m.CopyOf != "" {
+		if e := validateCopyOf(m.Kind, m.CopyOf); e != nil {
+			return nil, a.fail(e, 2)
+		}
 	}
 	if e := a.writeMarker(m); e != nil {
-		return a.fail(e, 1)
+		return nil, a.fail(e, 1)
 	}
-	if e := a.register(folder); e != nil {
-		return a.fail(e, 1)
-	}
-	fmt.Fprintf(a.Out, "marked %s owner=%s kind=%s ttl=%s\n", folder, m.Owner, m.effectiveKind(), a.markerTTL(m))
-	return 0
+	return m, 0
 }
 func (a *App) cmdTouch(args Args) int {
 	rc := 0

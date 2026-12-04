@@ -49,7 +49,13 @@ type App struct {
 	LoadConfig                                                                     func() (*Config, error)
 	DefaultTTL                                                                     map[string]string
 }
+type CopyMirrors struct {
+	Owner, Root     string
+	ExemptDenyNames []string
+}
+
 type Config struct {
+	CopyMirrors                     *CopyMirrors
 	Maintenance                     []Maintenance
 	MaintenanceArmed                bool
 	MaintenanceOnly                 bool
@@ -66,11 +72,11 @@ type Config struct {
 	SessionGrace                    *float64
 }
 type Marker struct {
-	Folder, Owner, TTL, Regenerate, Kind, Job, Session, MoveTo string
-	Holds                                                      []map[string]any
-	Mtime                                                      float64
-	Extra                                                      map[string]any
-	JobPresent                                                 bool
+	Folder, Owner, TTL, Regenerate, Kind, Job, Session, MoveTo, CopyOf string
+	Holds                                                              []map[string]any
+	Mtime                                                              float64
+	Extra                                                              map[string]any
+	JobPresent                                                         bool
 }
 
 func (m *Marker) path() string { return filepath.Join(m.Folder, markerName) }
@@ -114,15 +120,15 @@ type Planned struct {
 	Why string
 }
 type Args struct {
-	Only                                            string
-	ForceDue                                        bool
-	Command                                         string
-	Path, Owner                                     string
-	TTL, Regen, Kind, Job, Session, MoveTo, Subpath *string
-	Paths, Roots                                    []string
-	JSON, Quick, Scan, DryRun, Armed, Verbose, Off  bool
-	Floor, Target                                   *int64
-	Lines                                           int
+	Only                                                    string
+	ForceDue                                                bool
+	Command                                                 string
+	Path, Owner                                             string
+	TTL, Regen, Kind, Job, Session, MoveTo, Subpath, CopyOf *string
+	Paths, Roots                                            []string
+	JSON, Quick, Scan, DryRun, Armed, Verbose, Off          bool
+	Floor, Target                                           *int64
+	Lines                                                   int
 }
 
 func newApp() *App {
