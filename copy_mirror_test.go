@@ -182,3 +182,23 @@ func TestUnregisteredCopyMirrorIsDiscoveredEveryRun(t *testing.T) {
 	must(t, err)
 	check(t, len(folders) == 0, "discovered without a copy-mirror policy: %v", folders)
 }
+
+func TestEveryRunMirrorDiscoveryStaysWithinPolicy(t *testing.T) {
+	e := mirrorEnv(t)
+	fields := map[string]any{"owner": "producer", "kind": "mirror", "copy_of": "client:/work"}
+	other := e.make(t, "mirrors/other-owner", 7*3600, nil, map[string]any{"owner": "someone", "kind": "mirror", "copy_of": "client:/x"})
+	nested := e.make(t, "mirrors/plain/scratch", 7*3600, nil, nil)
+	hidden := e.make(t, "mirrors/.hidden", 7*3600, nil, fields)
+	mirror := e.make(t, "mirrors/copy", 7*3600, nil, fields)
+	reg := map[string]any{"markers": map[string]any{}, "last_scan": e.A.Now()}
+	folders, err := e.A.discover(e.Cfg, reg, false, nil)
+	must(t, err)
+	check(t, len(folders) == 1 && folders[0] == mirror, "want only the policy mirror, got %v (not %s %s %s)", folders, other, nested, hidden)
+
+	// A mirror root outside the configured roots is left to explicit scans.
+	e.Cfg.Roots = []string{filepath.Join(e.Root, "elsewhere")}
+	reg = map[string]any{"markers": map[string]any{}, "last_scan": e.A.Now()}
+	folders, err = e.A.discover(e.Cfg, reg, false, nil)
+	must(t, err)
+	check(t, len(folders) == 0, "discovered outside roots: %v", folders)
+}

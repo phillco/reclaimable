@@ -635,7 +635,15 @@ func (a *App) pathMatch(path, pattern string) bool {
 	return globMatch(a.pathKey(path), a.pathKey(pattern))
 }
 func (a *App) within(path, root string) bool { return keyWithin(a.pathKey(path), a.pathKey(root)) }
-func pmatch(name, pattern string) bool       { return globMatch(fold(name), fold(pattern)) }
+func (a *App) withinAny(path string, roots []string) bool {
+	for _, r := range roots {
+		if a.within(path, a.expand(r)) {
+			return true
+		}
+	}
+	return false
+}
+func pmatch(name, pattern string) bool { return globMatch(fold(name), fold(pattern)) }
 func identity(path string) (FileIdentity, bool) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -929,11 +937,19 @@ func (a *App) discover(cfg *Config, reg map[string]any, force bool, roots []stri
 		}
 	}
 	// Mirror producers write markers without `mark`, and mirror TTLs are hours, so the daily scan alone
-	// would let a mirror outlive its TTL by up to a day. The mirror root is shallow; rescan it every run.
-	if cfg.CopyMirrors != nil && len(roots) == 0 && isDir(cfg.CopyMirrors.Root) {
-		found, _ := a.scan([]string{cfg.CopyMirrors.Root}, cfg, 10)
-		for f := range found {
-			markerEntry(reg, f, a.Now())
+	// would let a mirror outlive its TTL by up to a day. Every run, register the mirror root's direct
+	// children whose markers pass the copy-mirror policy, and only when the root is within the roots.
+	if p := cfg.CopyMirrors; p != nil && len(roots) == 0 && a.withinAny(p.Root, cfg.Roots) {
+		if entries, err := os.ReadDir(p.Root); err == nil {
+			for _, d := range entries {
+				f := filepath.Join(p.Root, d.Name())
+				if !d.IsDir() || strings.HasPrefix(d.Name(), ".") || !isFile(filepath.Join(f, markerName)) {
+					continue
+				}
+				if m, err := a.readMarker(f); err == nil && a.copyMirror(m, cfg) != nil {
+					markerEntry(reg, f, a.Now())
+				}
+			}
 		}
 	}
 	out := []string{}
