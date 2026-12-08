@@ -928,6 +928,14 @@ func (a *App) discover(cfg *Config, reg map[string]any, force bool, roots []stri
 			reg["last_scan_complete"] = complete
 		}
 	}
+	// Mirror producers write markers without `mark`, and mirror TTLs are hours, so the daily scan alone
+	// would let a mirror outlive its TTL by up to a day. The mirror root is shallow; rescan it every run.
+	if cfg.CopyMirrors != nil && len(roots) == 0 && isDir(cfg.CopyMirrors.Root) {
+		found, _ := a.scan([]string{cfg.CopyMirrors.Root}, cfg, 10)
+		for f := range found {
+			markerEntry(reg, f, a.Now())
+		}
+	}
 	out := []string{}
 	markers := mapEntry(reg, "markers")
 	seen := map[string]bool{}

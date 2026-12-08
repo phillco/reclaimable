@@ -163,3 +163,22 @@ func TestCopyMirrorUseChecksSurviveAliasAndMove(t *testing.T) {
 	v = safetyEval(e, folder)
 	check(t, !v.Safe && strings.Contains(v.Reason, "mirror in use"), "%+v", v)
 }
+
+func TestUnregisteredCopyMirrorIsDiscoveredEveryRun(t *testing.T) {
+	e := mirrorEnv(t)
+	mirror := e.make(t, "mirrors/copy", 7*3600, nil, map[string]any{
+		"owner": "producer", "kind": "mirror", "copy_of": "client:/work", "ttl": "6h",
+	})
+	// A recent full scan: only the copy-mirror rescan can find this marker.
+	reg := map[string]any{"markers": map[string]any{}, "last_scan": e.A.Now()}
+	folders, err := e.A.discover(e.Cfg, reg, false, nil)
+	must(t, err)
+	check(t, len(folders) == 1 && folders[0] == mirror, "copy mirror not discovered: %v", folders)
+	check(t, dict(mapEntry(reg, "markers")[mirror]) != nil, "copy mirror not registered")
+
+	e.Cfg.CopyMirrors = nil
+	reg = map[string]any{"markers": map[string]any{}, "last_scan": e.A.Now()}
+	folders, err = e.A.discover(e.Cfg, reg, false, nil)
+	must(t, err)
+	check(t, len(folders) == 0, "discovered without a copy-mirror policy: %v", folders)
+}
